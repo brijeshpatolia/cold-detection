@@ -1,66 +1,1426 @@
-import pandas as pd
-import numpy as np
-import librosa, librosa.display, os, csv
-import matplotlib.pyplot as plt
-
-
-shift_orani="4"#10  #ALL_AUG_4
-augmentedSignals = "Data/COUGHVID_audio_pitch_shift_"+str(shift_orani)+"/"
-labels_path = "Data/COUGHVID_labels_audio_pitch_shift_"+str(shift_orani)+".csv" #abels_two_class
-file_new_extended="Data/COUGHVID_data_new_audio_pitch_shift_"+str(shift_orani)+".csv"
-
-train_csv = pd.read_csv(labels_path)
-tot_rows = train_csv.shape[0]
-
-header = 'filename chroma_stft rmse spectral_centroid spectral_bandwidth rolloff zero_crossing_rate'
-for i in range(1, 21):
-    header += f' mfcc{i}'
-header += ' label'
-header = header.split()
-
-'''
-Function which writes data to csv.
-Features it uses: 
-- RMSE 
-- Chroma STFT
-- Spectral Centroid
-- Spectral Bandwidth 
-- Spectral Rolloff 
-- Zero Crossing 
-Input: files in directory, 
-'''
-    
-
-file = open(file_new_extended, 'w')
-with file:
-    writer = csv.writer(file)
-    writer.writerow(header)
-#data_new_extended = pd.read_csv('../input/coughclassifier-trial/data_new_extended.csv')
-#print ('data_new_extended\n',data_new_extended)
-for i in range(tot_rows):#10):#
-        source = train_csv['uid'][i]
-        file_name = augmentedSignals+source
-        print ('source',source)        
-        label =  train_csv['class'][i]
-        print ('\nlabel', label)
-        y,sr = librosa.load(file_name, mono=True, duration=5)
-        chroma_stft = librosa.feature.chroma_stft(y=y, sr=sr)
-        rmse = librosa.feature.rms(y=y)
-        spec_cent = librosa.feature.spectral_centroid(y=y, sr=sr,hop_length=1024)
-        spec_bw = librosa.feature.spectral_bandwidth(y=y, sr=sr,hop_length=1024)
-        rolloff = librosa.feature.spectral_rolloff(y=y, sr=sr,hop_length=1024) #Nên có hop-length
-        zcr = librosa.feature.zero_crossing_rate(y)
-        mfcc = librosa.feature.mfcc(y=y, sr=sr)
-        to_append = f'{np.mean(chroma_stft)} {np.mean(rmse)} {np.mean(spec_cent)} {np.mean(spec_bw)} {np.mean(rolloff)} {np.mean(zcr)}'    
-        librosa.display.specshow(mfcc, x_axis='time') #Show MFCC
-        #print(aa)
-        for e in mfcc:
-            to_append += f' {np.mean(e)}'
-        to_append += f' {label}'
-        value = [str(source)]
-        value.extend(to_append.split())
-        file = open(file_new_extended, 'a')
-        with file:
-            writer = csv.writer(file)
-            writer.writerow(value)
-            
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "7f1788b4",
+   "metadata": {
+    "papermill": {
+     "duration": 0.003395,
+     "end_time": "2025-11-11T16:57:04.068800",
+     "exception": false,
+     "start_time": "2025-11-11T16:57:04.065405",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "source": [
+    "# 1D+ CNN (InceptionFire + DeepConvNet) End-to-End on Kaggle\n",
+    "\n",
+    "This notebook runs the 1D pipeline end-to-end in a single, linear flow:\n",
+    "- Setup and dependencies\n",
+    "- (Optional) Coswara data extraction and pitch shifting\n",
+    "- MFCC/feature CSV creation to match training scripts\n",
+    "- Define models inline (InceptionFireModule for embeddings, DeepConvNet for classifier)\n",
+    "- Train and evaluate\n",
+    "\n",
+    "Notes:\n",
+    "- If you already have the feature CSVs (e.g., `3_vowel-a_data_new_pitch_shift_4.csv`) in a Kaggle input folder, you can skip the audio steps and just set `DATA_PATH` accordingly.\n",
+    "- Adjust paths and `shift_no` to match your assets. \n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "9d0eca7c",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T16:57:04.075726Z",
+     "iopub.status.busy": "2025-11-11T16:57:04.075033Z",
+     "iopub.status.idle": "2025-11-11T16:57:12.067814Z",
+     "shell.execute_reply": "2025-11-11T16:57:12.066898Z"
+    },
+    "papermill": {
+     "duration": 7.997761,
+     "end_time": "2025-11-11T16:57:12.069262",
+     "exception": false,
+     "start_time": "2025-11-11T16:57:04.071501",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Collecting protobuf==4.25.3\r\n",
+      "  Downloading protobuf-4.25.3-cp37-abi3-manylinux2014_x86_64.whl.metadata (541 bytes)\r\n",
+      "Downloading protobuf-4.25.3-cp37-abi3-manylinux2014_x86_64.whl (294 kB)\r\n",
+      "\u001b[2K   \u001b[90m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\u001b[0m \u001b[32m294.6/294.6 kB\u001b[0m \u001b[31m9.2 MB/s\u001b[0m eta \u001b[36m0:00:00\u001b[0m\r\n",
+      "\u001b[?25hInstalling collected packages: protobuf\r\n",
+      "  Attempting uninstall: protobuf\r\n",
+      "    Found existing installation: protobuf 6.33.0\r\n",
+      "    Uninstalling protobuf-6.33.0:\r\n",
+      "      Successfully uninstalled protobuf-6.33.0\r\n",
+      "\u001b[31mERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.\r\n",
+      "bigframes 2.12.0 requires google-cloud-bigquery-storage<3.0.0,>=2.30.0, which is not installed.\r\n",
+      "opentelemetry-proto 1.37.0 requires protobuf<7.0,>=5.0, but you have protobuf 4.25.3 which is incompatible.\r\n",
+      "a2a-sdk 0.3.10 requires protobuf>=5.29.5, but you have protobuf 4.25.3 which is incompatible.\r\n",
+      "ray 2.51.1 requires click!=8.3.0,>=7.0, but you have click 8.3.0 which is incompatible.\r\n",
+      "bigframes 2.12.0 requires rich<14,>=12.4.4, but you have rich 14.2.0 which is incompatible.\r\n",
+      "pydrive2 1.21.3 requires cryptography<44, but you have cryptography 46.0.3 which is incompatible.\r\n",
+      "pydrive2 1.21.3 requires pyOpenSSL<=24.2.1,>=19.1.0, but you have pyopenssl 25.3.0 which is incompatible.\r\n",
+      "ydf 0.13.0 requires protobuf<7.0.0,>=5.29.1, but you have protobuf 4.25.3 which is incompatible.\r\n",
+      "grpcio-status 1.71.2 requires protobuf<6.0dev,>=5.26.1, but you have protobuf 4.25.3 which is incompatible.\r\n",
+      "gcsfs 2025.3.0 requires fsspec==2025.3.0, but you have fsspec 2025.10.0 which is incompatible.\u001b[0m\u001b[31m\r\n",
+      "\u001b[0mSuccessfully installed protobuf-4.25.3\r\n"
+     ]
+    }
+   ],
+   "source": [
+    "# Install minimal dependencies (Kaggle has most preinstalled)\n",
+    "# If running on Kaggle, many are already present; these are safe no-ops if installed\n",
+    "!pip -q install librosa soundfile seaborn --no-input\n",
+    "# Fix TensorFlow / protobuf mismatch\n",
+    "!pip install -U protobuf==4.25.3\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 2,
+   "id": "ed1b4cbe",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T16:57:12.076631Z",
+     "iopub.status.busy": "2025-11-11T16:57:12.076385Z",
+     "iopub.status.idle": "2025-11-11T16:57:29.119735Z",
+     "shell.execute_reply": "2025-11-11T16:57:29.119083Z"
+    },
+    "papermill": {
+     "duration": 17.048619,
+     "end_time": "2025-11-11T16:57:29.121095",
+     "exception": false,
+     "start_time": "2025-11-11T16:57:12.072476",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "2025-11-11 16:57:16.453713: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:477] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered\n",
+      "WARNING: All log messages before absl::InitializeLog() is called are written to STDERR\n",
+      "E0000 00:00:1762880236.650799      19 cuda_dnn.cc:8310] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered\n",
+      "E0000 00:00:1762880236.696051      19 cuda_blas.cc:1418] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered\n"
+     ]
+    }
+   ],
+   "source": [
+    "import os\n",
+    "import sys\n",
+    "import json\n",
+    "import glob\n",
+    "import math\n",
+    "import csv\n",
+    "import gc\n",
+    "from typing import Tuple\n",
+    "\n",
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "import librosa\n",
+    "import librosa.display\n",
+    "import soundfile as sf\n",
+    "import matplotlib.pyplot as plt\n",
+    "import seaborn as sns\n",
+    "\n",
+    "from sklearn.model_selection import train_test_split\n",
+    "from sklearn.metrics import confusion_matrix, classification_report, roc_curve, auc\n",
+    "\n",
+    "import tensorflow as tf\n",
+    "from tensorflow.keras.layers import Input, Conv1D, MaxPool1D, GlobalAveragePooling1D, Dense, BatchNormalization, Activation, Concatenate, LeakyReLU, Flatten\n",
+    "from tensorflow.keras.models import Model\n",
+    "from tensorflow.keras.optimizers import Adam\n",
+    "from tensorflow.keras.callbacks import ModelCheckpoint\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "30bce48c",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T16:57:29.128407Z",
+     "iopub.status.busy": "2025-11-11T16:57:29.127948Z",
+     "iopub.status.idle": "2025-11-11T16:57:29.132825Z",
+     "shell.execute_reply": "2025-11-11T16:57:29.132291Z"
+    },
+    "papermill": {
+     "duration": 0.009472,
+     "end_time": "2025-11-11T16:57:29.133781",
+     "exception": false,
+     "start_time": "2025-11-11T16:57:29.124309",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "# Configuration\n",
+    "# Set your Kaggle input path containing either:\n",
+    "# 1) The ready CSV file: 3_vowel-a_data_new_pitch_shift_<shift_no>.csv\n",
+    "# 2) Or Coswara audio under Extracted_data with structure containing vowel-a.wav\n",
+    "\n",
+    "DATA_PATH = \"/kaggle/input/coswara-extracted/Extracted_data/\"  # read-only input\n",
+    "WORK_DIR = \"/kaggle/working\"  # writable scratch space\n",
+    "CHECKPOINT_DIR = os.path.join(WORK_DIR, \"checkpoint/Coswara/\")\n",
+    "PITCH_SHIFT_OUTPUT_DIR = os.path.join(WORK_DIR, f\"3_vowel_a_audio_pitch_shift_4/\")\n",
+    "LABELS_CSV = os.path.join(WORK_DIR, f\"3_vowel-a_labels_audio_shift_4.csv\")\n",
+    "FEATURE_CSV = os.path.join(WORK_DIR, f\"3_vowel-a_data_new_pitch_shift_4.csv\")\n",
+    "\n",
+    "# Experiment params\n",
+    "shift_no = 4\n",
+    "batch_size = 32\n",
+    "epochs = 50  # reduce in Kaggle for time limits\n",
+    "nb_class = 1\n",
+    "inception_depth = 5\n",
+    "\n",
+    "# Ensure output dirs\n",
+    "os.makedirs(CHECKPOINT_DIR, exist_ok=True)\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 4,
+   "id": "38b1f08a",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T16:57:29.140623Z",
+     "iopub.status.busy": "2025-11-11T16:57:29.140421Z",
+     "iopub.status.idle": "2025-11-11T16:57:29.143661Z",
+     "shell.execute_reply": "2025-11-11T16:57:29.143143Z"
+    },
+    "papermill": {
+     "duration": 0.007887,
+     "end_time": "2025-11-11T16:57:29.144736",
+     "exception": false,
+     "start_time": "2025-11-11T16:57:29.136849",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "# Optional: Coswara extraction (only if your Kaggle input has compressed Coswara parts)\n",
+    "# This cell mirrors Extraction_data.py but is disabled by default.\n",
+    "# Uncomment and adjust if you need to expand raw Coswara archives within Kaggle environment.\n",
+    "\n",
+    "# coswara_data_dir = os.path.abspath('/kaggle/input/coswara-data/')\n",
+    "# extracted_data_dir = os.path.join(coswara_data_dir, 'Extracted_data')\n",
+    "# if not os.path.exists(coswara_data_dir):\n",
+    "#     raise RuntimeError(\"Set coswara_data_dir to the dataset folder in Kaggle input.\")\n",
+    "# os.makedirs(extracted_data_dir, exist_ok=True)\n",
+    "# dirs_extracted = set(map(os.path.basename, glob.glob(f'{extracted_data_dir}')))\n",
+    "# dirs_all = set(map(os.path.basename, glob.glob(f'{coswara_data_dir}/202*')))\n",
+    "# dirs_to_extract = list(set(dirs_all) - dirs_extracted)\n",
+    "# for d in dirs_to_extract:\n",
+    "#     p = subprocess.Popen(f'cat {coswara_data_dir}/{d}/*.tar.gz.* |tar -xvz -C {extracted_data_dir}/', shell=True)\n",
+    "#     p.wait()\n",
+    "# print(\"Extraction done.\")\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 5,
+   "id": "663e447f",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T16:57:29.151582Z",
+     "iopub.status.busy": "2025-11-11T16:57:29.151380Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.566218Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.565227Z"
+    },
+    "papermill": {
+     "duration": 245.419907,
+     "end_time": "2025-11-11T17:01:34.567475",
+     "exception": false,
+     "start_time": "2025-11-11T16:57:29.147568",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Combining 4 parts for 20200413...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200413.tar.gz ...\n",
+      "Combining 9 parts for 20200415...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200415.tar.gz ...\n",
+      "Combining 11 parts for 20200416...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200416.tar.gz ...\n",
+      "Combining 10 parts for 20200417...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200417.tar.gz ...\n",
+      "Combining 3 parts for 20200418...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200418.tar.gz ...\n",
+      "Combining 2 parts for 20200419...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200419.tar.gz ...\n",
+      "Combining 2 parts for 20200424...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200424.tar.gz ...\n",
+      "Combining 2 parts for 20200430...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200430.tar.gz ...\n",
+      "Combining 9 parts for 20200502...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200502.tar.gz ...\n",
+      "Combining 5 parts for 20200504...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200504.tar.gz ...\n",
+      "Combining 1 parts for 20200505...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200505.tar.gz ...\n",
+      "Combining 3 parts for 20200525...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200525.tar.gz ...\n",
+      "Combining 2 parts for 20200604...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200604.tar.gz ...\n",
+      "Combining 2 parts for 20200720...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200720.tar.gz ...\n",
+      "Combining 2 parts for 20200803...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200803.tar.gz ...\n",
+      "Combining 5 parts for 20200814...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200814.tar.gz ...\n",
+      "Combining 3 parts for 20200820...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200820.tar.gz ...\n",
+      "Combining 1 parts for 20200824...\n",
+      "Extracting /kaggle/working/coswara_extracted/20200824.tar.gz ...\n",
+      "\n",
+      "✅ All tar files extracted to: /kaggle/working/coswara_extracted/\n",
+      "Processed: vK2bLRNzllXNeyOMudnNSL5cfpG2\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "/usr/local/lib/python3.11/dist-packages/librosa/core/pitch.py:103: UserWarning: Trying to estimate tuning from empty frequency set.\n",
+      "  return pitch_tuning(\n",
+      "/usr/local/lib/python3.11/dist-packages/librosa/core/spectrum.py:266: UserWarning: n_fft=2048 is too large for input signal of length=0\n",
+      "  warnings.warn(\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Error: TRK6gUseEUS7dbF0soG80W1uLm53 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: 9XKj7fAmvwPUas9GFPZuTpev7T03 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: Tfvspm3rapd3ZLyAoMG36VxNQnr2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: f9g4olEAspen4dJakQJsI2EME032 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: VxQekDvwa3N5B2FqB4FlQ5jBjTp2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: I5gTlFVoKbVFGCKxwV6QXSOdkZN2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: mNcNjQMsv8aZXFGuguWbLdmkOQk2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: FJTHLyF7sGYFJpundI1mZ28HQQ03 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Processed: qpCGgfO05mWt67NzsFBKWJ5ZF1U2\n",
+      "Error: 8Iug9hOgiBZTCKZuDxazXlamW0g1 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: zFDUIa5rb2OG7IXXSI5vXVsoLa32 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: C3luMlCgAFZqGmGjFscXe9fVHSG3 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: pBBuvcoBj7hjmNVYFICT4hQYRGw1 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: XFX3DxpzWlTsqde0wmliVzvRXnf1 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: kgjTguvo3vZJTO7F1qO9GxEicbA3 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: DycfRd7vyobY2PgwT3rQOemSbP53 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: Ts5Rbl9h9pWKqCQPJwoTduGvjMm2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: JUVJnOVJKKcdzppK3hkci4TO4ij1 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Processed: g31DKGN9FreFz5HQtF6z732O0LO2\n",
+      "Error: sbdVe2aEGKeFcPXdhSf5QOuA5qA3 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: cbmcTV6z0NVgO0i6yeYyAO7AoI72 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: 697xpWya0DbSEN4Y6tsEH3BchHw1 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: TLfuOcZh0HfnVRRdez4CxLFiPki2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: 9Rhe6RDHuMNXaGiqKVaspw71Exo1 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: SG95RAgm0wY3bzyIZPPSpHwyYuD3 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: Vq1h51z5x3Wp4wS2pCm6yEAZvu82 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: C7Km0KttQRMMM6UoyocajfgZAOB3 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "Error: 8Suz7Jl7GtXpdB7UeIPtLuZb1Lp2 can't extend empty axis 0 using modes other than 'constant' or 'empty'\n",
+      "\n",
+      "✅ Feature extraction complete! File saved at: /kaggle/working/coswara_features.csv\n"
+     ]
+    }
+   ],
+   "source": [
+    "# Kaggle-proven feature extraction (optional) — runs fast and robustly on Kaggle\n",
+    "# Set this to True to run extraction and feature building from Coswara archives and combined metadata\n",
+    "USE_KAGGLE_EXTRACTION = True  # flip to True to use this path\n",
+    "\n",
+    "if USE_KAGGLE_EXTRACTION:\n",
+    "    import tarfile\n",
+    "\n",
+    "    base_path = \"/kaggle/input/d/janashreeananthan/coswara\"\n",
+    "    extract_base = \"/kaggle/working/coswara_extracted/\"\n",
+    "    os.makedirs(extract_base, exist_ok=True)\n",
+    "\n",
+    "    # Step 1: Merge and extract all split archives\n",
+    "    for folder in sorted(glob.glob(os.path.join(base_path, \"2020*\"))):\n",
+    "        split_parts = sorted(glob.glob(os.path.join(folder, \"*.tar.gz.a*\")))\n",
+    "        if not split_parts:\n",
+    "            continue\n",
+    "        merged_file = os.path.join(extract_base, os.path.basename(folder) + \".tar.gz\")\n",
+    "        print(f\"Combining {len(split_parts)} parts for {os.path.basename(folder)}...\")\n",
+    "        with open(merged_file, \"wb\") as wfd:\n",
+    "            for part in split_parts:\n",
+    "                with open(part, \"rb\") as fd:\n",
+    "                    wfd.write(fd.read())\n",
+    "        print(f\"Extracting {merged_file} ...\")\n",
+    "        try:\n",
+    "            with tarfile.open(merged_file, \"r:gz\") as tar:\n",
+    "                tar.extractall(path=extract_base)\n",
+    "        except Exception as e:\n",
+    "            print(\"Extraction failed:\", e)\n",
+    "\n",
+    "    print(\"\\n✅ All tar files extracted to:\", extract_base)\n",
+    "\n",
+    "    # Step 2: Feature extraction setup\n",
+    "    KAGGLE_FEATURE_CSV = \"/kaggle/working/coswara_features.csv\"\n",
+    "    header = 'filename chroma_stft rmse spectral_centroid spectral_bandwidth rolloff zero_crossing_rate'\n",
+    "    for i in range(1, 21):\n",
+    "        header += f' mfcc{i}'\n",
+    "    header += ' label'\n",
+    "    header = header.split()\n",
+    "    with open(KAGGLE_FEATURE_CSV, 'w') as file:\n",
+    "        writer = csv.writer(file)\n",
+    "        writer.writerow(header)\n",
+    "\n",
+    "    # Step 3: Load metadata\n",
+    "    labels_path = os.path.join(base_path, \"combined_data.csv\")\n",
+    "    train_csv = pd.read_csv(labels_path)\n",
+    "\n",
+    "    # Step 4: Loop through extracted participant folders\n",
+    "    for idx, row in train_csv.iterrows():\n",
+    "        pid = row['id']\n",
+    "        pattern = glob.glob(os.path.join(extract_base, f\"*/{pid}/**/*.wav\"), recursive=True)\n",
+    "        if not pattern:\n",
+    "            continue\n",
+    "        audio_file = pattern[0]\n",
+    "        covid_status = str(row.get('covid_status', 'unknown')).lower()\n",
+    "        # numeric label: 1 for positive*, else 0\n",
+    "        label = 1 if covid_status.startswith('positive') else 0\n",
+    "\n",
+    "        try:\n",
+    "            y, sr = librosa.load(audio_file, mono=True, duration=5)\n",
+    "            chroma_stft = librosa.feature.chroma_stft(y=y, sr=sr)\n",
+    "            rmse = librosa.feature.rms(y=y)\n",
+    "            spec_cent = librosa.feature.spectral_centroid(y=y, sr=sr)\n",
+    "            spec_bw = librosa.feature.spectral_bandwidth(y=y, sr=sr)\n",
+    "            rolloff = librosa.feature.spectral_rolloff(y=y, sr=sr)\n",
+    "            zcr = librosa.feature.zero_crossing_rate(y)\n",
+    "            mfcc = librosa.feature.mfcc(y=y, sr=sr)\n",
+    "\n",
+    "            to_append = f\"{np.mean(chroma_stft)} {np.mean(rmse)} {np.mean(spec_cent)} {np.mean(spec_bw)} {np.mean(rolloff)} {np.mean(zcr)}\"\n",
+    "            for e in mfcc:\n",
+    "                to_append += f' {np.mean(e)}'\n",
+    "            to_append += f' {label}'\n",
+    "\n",
+    "            value = [pid]\n",
+    "            value.extend(to_append.split())\n",
+    "\n",
+    "            with open(KAGGLE_FEATURE_CSV, 'a') as file:\n",
+    "                writer = csv.writer(file)\n",
+    "                writer.writerow(value)\n",
+    "\n",
+    "            if idx % 500 == 0:\n",
+    "                print(\"Processed:\", pid)\n",
+    "        except Exception as e:\n",
+    "            print(\"Error:\", pid, e)\n",
+    "            continue\n",
+    "\n",
+    "    print(\"\\n✅ Feature extraction complete! File saved at:\", KAGGLE_FEATURE_CSV)\n",
+    "    # Hint for the training step to prefer this CSV\n",
+    "    CSV_OVERRIDE = KAGGLE_FEATURE_CSV\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 6,
+   "id": "62f0d820",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.580346Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.579404Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.587124Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.586552Z"
+    },
+    "papermill": {
+     "duration": 0.015052,
+     "end_time": "2025-11-11T17:01:34.588212",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.573160",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "def generate_pitch_shifted_vowel_a(data_root: str, labels_csv: str, out_dir: str, n_steps: int = -4) -> None:\n",
+    "    \"\"\"\n",
+    "    Scans Coswara Extracted_data structure for vowel-a.wav, applies pitch-shift,\n",
+    "    writes shifted wavs to out_dir and a labels CSV at labels_csv.\n",
+    "    Binary labels based on metadata.json covid_status.\n",
+    "    \"\"\"\n",
+    "    cough_outputs = os.path.join(data_root, 'cough_outputs')\n",
+    "    if not os.path.isdir(cough_outputs):\n",
+    "        print(f\"Skip pitch shift: directory not found: {cough_outputs}\")\n",
+    "        return\n",
+    "\n",
+    "    os.makedirs(out_dir, exist_ok=True)\n",
+    "\n",
+    "    samples = [d for d in os.listdir(cough_outputs) if len(d) == 28]\n",
+    "    rows = []\n",
+    "    counter = 0\n",
+    "    for sid in samples:\n",
+    "        person_dir = os.path.join(cough_outputs, sid)\n",
+    "        wav = os.path.join(person_dir, 'vowel-a.wav')\n",
+    "        meta = os.path.join(person_dir, 'metadata.json')\n",
+    "        if not os.path.exists(wav) or not os.path.exists(meta):\n",
+    "            continue\n",
+    "        try:\n",
+    "            signal, sr = librosa.load(wav, mono=True)\n",
+    "            with open(meta, 'r') as f:\n",
+    "                metadata = json.load(f)\n",
+    "            covid_status = metadata.get('covid_status', '').strip().lower()\n",
+    "            label_num = 1 if covid_status.startswith('positive') else 0\n",
+    "            shifted = librosa.effects.pitch_shift(signal, sr, n_steps=n_steps)\n",
+    "            out_name = f\"sample{counter}_{label_num}.wav\"\n",
+    "            out_path = os.path.join(out_dir, out_name)\n",
+    "            sf.write(out_path, shifted, sr, subtype='PCM_24')\n",
+    "            rows.append({\"uid\": out_name, \"class\": label_num})\n",
+    "            counter += 1\n",
+    "        except Exception as e:\n",
+    "            # skip corrupt samples\n",
+    "            continue\n",
+    "    if rows:\n",
+    "        pd.DataFrame(rows).to_csv(labels_csv, index=False)\n",
+    "        print(f\"Wrote {len(rows)} labels to {labels_csv}\")\n",
+    "    else:\n",
+    "        print(\"No shifted files written. Check input structure.\")\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 7,
+   "id": "7b7616ba",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.600449Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.600090Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.608146Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.607573Z"
+    },
+    "papermill": {
+     "duration": 0.015719,
+     "end_time": "2025-11-11T17:01:34.609248",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.593529",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "def create_feature_csv_from_shifted(labels_csv: str, shifted_dir: str, out_csv: str) -> None:\n",
+    "    \"\"\"\n",
+    "    Creates a feature CSV matching the training expectation (mean over:\n",
+    "    chroma_stft, rms, spectral_centroid, spectral_bandwidth, rolloff, zcr, and mfcc1..20)\n",
+    "    Also includes filename and label columns.\n",
+    "    \"\"\"\n",
+    "    if not os.path.exists(labels_csv):\n",
+    "        print(f\"Labels CSV not found: {labels_csv}\")\n",
+    "        return\n",
+    "    df = pd.read_csv(labels_csv)\n",
+    "    header = [\n",
+    "        'filename',\n",
+    "        'chroma_stft','rmse','spectral_centroid','spectral_bandwidth','rolloff','zero_crossing_rate'\n",
+    "    ] + [f'mfcc{i}' for i in range(1, 21)] + ['label']\n",
+    "    with open(out_csv, 'w', newline='') as f:\n",
+    "        writer = csv.writer(f)\n",
+    "        writer.writerow(header)\n",
+    "        for _, row in df.iterrows():\n",
+    "            uid = row['uid']\n",
+    "            label = int(row['class'])\n",
+    "            wav_path = os.path.join(shifted_dir, uid)\n",
+    "            if not os.path.exists(wav_path):\n",
+    "                continue\n",
+    "            try:\n",
+    "                y, sr = librosa.load(wav_path, mono=True, duration=5)\n",
+    "                chroma_stft = librosa.feature.chroma_stft(y=y, sr=sr)\n",
+    "                rms = librosa.feature.rms(y=y)\n",
+    "                spec_cent = librosa.feature.spectral_centroid(y=y, sr=sr, hop_length=1024)\n",
+    "                spec_bw = librosa.feature.spectral_bandwidth(y=y, sr=sr, hop_length=1024)\n",
+    "                rolloff = librosa.feature.spectral_rolloff(y=y, sr=sr, hop_length=1024)\n",
+    "                zcr = librosa.feature.zero_crossing_rate(y)\n",
+    "                mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)\n",
+    "                row_out = [uid,\n",
+    "                           float(np.mean(chroma_stft)), float(np.mean(rms)), float(np.mean(spec_cent)),\n",
+    "                           float(np.mean(spec_bw)), float(np.mean(rolloff)), float(np.mean(zcr))]\n",
+    "                row_out += [float(np.mean(m)) for m in mfcc]\n",
+    "                row_out += [label]\n",
+    "                writer.writerow(row_out)\n",
+    "            except Exception as e:\n",
+    "                # skip file if error\n",
+    "                continue\n",
+    "    print(f\"Feature CSV written: {out_csv}\")\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 8,
+   "id": "d32bcffe",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.621094Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.620473Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.626563Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.625851Z"
+    },
+    "papermill": {
+     "duration": 0.013064,
+     "end_time": "2025-11-11T17:01:34.627605",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.614541",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "✅ Found Kaggle-extracted features: /kaggle/working/coswara_features.csv\n",
+      "   (Training will use this CSV automatically via CSV_OVERRIDE)\n"
+     ]
+    }
+   ],
+   "source": [
+    "# Generate data if missing\n",
+    "# Check for feature CSV in priority order:\n",
+    "# 1. Kaggle-extracted CSV (from cell 5 if USE_KAGGLE_EXTRACTION=True)\n",
+    "# 2. Working dir CSV (FEATURE_CSV)\n",
+    "# 3. Input dir CSV (from DATA_PATH)\n",
+    "# 4. Generate from audio if none found\n",
+    "\n",
+    "kaggle_csv = \"/kaggle/working/coswara_features.csv\"\n",
+    "input_feature_csv = os.path.join(DATA_PATH, f\"3_vowel-a_data_new_pitch_shift_{shift_no}.csv\")\n",
+    "\n",
+    "if os.path.exists(kaggle_csv):\n",
+    "    print(f\"✅ Found Kaggle-extracted features: {kaggle_csv}\")\n",
+    "    print(\"   (Training will use this CSV automatically via CSV_OVERRIDE)\")\n",
+    "elif os.path.exists(FEATURE_CSV):\n",
+    "    print(f\"✅ Feature CSV already in working dir: {FEATURE_CSV}\")\n",
+    "elif os.path.exists(input_feature_csv):\n",
+    "    print(f\"✅ Found feature CSV in input: {input_feature_csv}\")\n",
+    "    shutil.copy(input_feature_csv, FEATURE_CSV)\n",
+    "    print(f\"   Copied to {FEATURE_CSV}\")\n",
+    "else:\n",
+    "    print(\"⚠️  Feature CSV not found. Attempting to generate from audio...\")\n",
+    "    os.makedirs(PITCH_SHIFT_OUTPUT_DIR, exist_ok=True)\n",
+    "    # Create labels + shifted audio if labels missing\n",
+    "    if not os.path.exists(LABELS_CSV):\n",
+    "        generate_pitch_shifted_vowel_a(DATA_PATH, LABELS_CSV, PITCH_SHIFT_OUTPUT_DIR, n_steps=-4)\n",
+    "    # Create features CSV\n",
+    "    if os.path.exists(LABELS_CSV):\n",
+    "        create_feature_csv_from_shifted(LABELS_CSV, PITCH_SHIFT_OUTPUT_DIR, FEATURE_CSV)\n",
+    "    else:\n",
+    "        print(\"❌ Labels CSV missing; cannot create features.\")\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 9,
+   "id": "bd0aaa18",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.639261Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.639018Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.654804Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.654059Z"
+    },
+    "papermill": {
+     "duration": 0.023001,
+     "end_time": "2025-11-11T17:01:34.655886",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.632885",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "# Model definitions (inline versions of InceptionFireModule and DeepConvNet)\n",
+    "\n",
+    "def inception_module(x, filters_1x1, filters_3x3_reduce, filters_3x3,\n",
+    "                     filters_5x5_reduce, filters_5x5, filters_pool_proj):\n",
+    "    conv_1x1 = Conv1D(filters_1x1, kernel_size=1, padding='same', activation='relu')(x)\n",
+    "\n",
+    "    conv_3x3 = Conv1D(filters_3x3_reduce, kernel_size=1, padding='same', activation='relu')(x)\n",
+    "    conv_3x3 = Conv1D(filters_3x3, kernel_size=3, padding='same', activation='relu')(conv_3x3)\n",
+    "\n",
+    "    conv_5x5 = Conv1D(filters_5x5_reduce, kernel_size=1, padding='same', activation='relu')(x)\n",
+    "    conv_5x5 = Conv1D(filters_5x5, kernel_size=5, padding='same', activation='relu')(conv_5x5)\n",
+    "\n",
+    "    pool_proj = MaxPool1D(3, strides=1, padding='same')(x)\n",
+    "    pool_proj = Conv1D(filters_pool_proj, kernel_size=1, padding='same', activation='relu')(pool_proj)\n",
+    "\n",
+    "    output = Concatenate()([conv_1x1, conv_3x3, conv_5x5, pool_proj])\n",
+    "    return output\n",
+    "\n",
+    "\n",
+    "def fire_module(x, squeeze=16, expand=64, fire_id=0):\n",
+    "    s_id = f'fire{fire_id}_'\n",
+    "    x = Conv1D(squeeze, kernel_size=1, padding='same', name=s_id + 'squeeze1x1')(x)\n",
+    "    x = Activation('relu', name=s_id + 'relu_squeeze1x1')(x)\n",
+    "\n",
+    "    left = Conv1D(expand, kernel_size=1, padding='same', name=s_id + 'expand1x1')(x)\n",
+    "    left = Activation('relu', name=s_id + 'relu_expand1x1')(left)\n",
+    "\n",
+    "    right = Conv1D(expand, kernel_size=3, padding='same', name=s_id + 'expand3x3')(x)\n",
+    "    right = Activation('relu', name=s_id + 'relu_expand3x3')(right)\n",
+    "\n",
+    "    x = Concatenate()([left, right])\n",
+    "    return x\n",
+    "\n",
+    "\n",
+    "def inception_fire_block(x, squeeze=16, expand=32, name_idx=0):\n",
+    "    x_pool = Conv1D(expand, kernel_size=3, strides=2, padding='same', activation='relu')(x)\n",
+    "    x_pool = BatchNormalization()(x_pool)\n",
+    "\n",
+    "    inc = inception_module(x_pool,\n",
+    "                           filters_1x1=squeeze,\n",
+    "                           filters_3x3_reduce=squeeze,\n",
+    "                           filters_3x3=expand,\n",
+    "                           filters_5x5_reduce=squeeze,\n",
+    "                           filters_5x5=expand,\n",
+    "                           filters_pool_proj=squeeze)\n",
+    "    inc_con = Concatenate()([x_pool, inc])\n",
+    "    se = fire_module(inc_con, squeeze=squeeze, expand=expand, fire_id=name_idx)\n",
+    "    x_out = Concatenate()([x_pool, inc, se])\n",
+    "    return x_out\n",
+    "\n",
+    "\n",
+    "def InceptionFireModule(input_shape: Tuple[int, int], nb_class: int, depth: int = 3) -> Model:\n",
+    "    xin = Input(shape=input_shape)\n",
+    "    x = Conv1D(16, kernel_size=3, strides=1, padding='same', activation='relu')(xin)\n",
+    "    x = BatchNormalization()(x)\n",
+    "    x = Conv1D(16, kernel_size=3, strides=1, padding='same', activation='relu')(x)\n",
+    "    x = BatchNormalization()(x)\n",
+    "    Nf = 16\n",
+    "    for w in range(0, 3):\n",
+    "        x = inception_fire_block(x, squeeze=(Nf * (2 ** w)) // 2, expand=Nf * (2 ** w), name_idx=w)\n",
+    "    x = GlobalAveragePooling1D()(x)\n",
+    "    dense_256 = Dense(256, activation='relu', name='dense_256')(x)\n",
+    "    dense_128 = Dense(128, activation='relu', name='dense_128')(dense_256)\n",
+    "    dense_64 = Dense(64, activation='relu', name='dense_64')(dense_128)\n",
+    "    out = Dense(nb_class, activation='softmax')(dense_64)\n",
+    "    model = Model(xin, out)\n",
+    "    model.compile(loss='binary_crossentropy', optimizer=Adam(learning_rate=1e-3), metrics=['accuracy'])\n",
+    "    return model\n",
+    "\n",
+    "\n",
+    "def get_norm(x):\n",
+    "    x = BatchNormalization()(x)\n",
+    "    x = LeakyReLU()(x)\n",
+    "    return x\n",
+    "\n",
+    "\n",
+    "def connect_block(layer, input_channels: int, output_channels: int):\n",
+    "    x_conv = Conv1D(input_channels, kernel_size=5, strides=2, padding='same')(layer)\n",
+    "    y = x_conv\n",
+    "    for _ in range(4):\n",
+    "        x_conv = Conv1D(output_channels, kernel_size=5, strides=1, padding='same')(x_conv)\n",
+    "        x_conv = get_norm(x_conv)\n",
+    "    x = Concatenate()([x_conv, y])\n",
+    "    return x\n",
+    "\n",
+    "\n",
+    "def DeepConvNet(input_shape: Tuple[int, int], num_classes: int) -> Model:\n",
+    "    xin = Input(shape=input_shape)\n",
+    "    x = Conv1D(32, kernel_size=5, strides=1, padding='same')(xin)\n",
+    "    x = get_norm(x)\n",
+    "    x = connect_block(x, 32, 64)\n",
+    "    x = connect_block(x, 64, 128)\n",
+    "    x = connect_block(x, 128, 256)\n",
+    "    x = connect_block(x, 256, 512)\n",
+    "    x = Flatten()(x)\n",
+    "    x = Dense(256, activation='relu')(x)\n",
+    "    x = Dense(64, activation='relu')(x)\n",
+    "    out = Dense(num_classes, activation='sigmoid')(x)\n",
+    "    model = Model(inputs=xin, outputs=out)\n",
+    "    model.compile(loss='binary_crossentropy', optimizer=Adam(learning_rate=1e-3), metrics=['accuracy'])\n",
+    "    return model\n",
+    "\n",
+    "\n",
+    "def create_vector(model: Model, X_train: np.ndarray, X_test: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:\n",
+    "    vector_layer = 'dense_64'\n",
+    "    model_vec = Model(inputs=model.input, outputs=model.get_layer(vector_layer).output)\n",
+    "    v_train = model_vec.predict(X_train)\n",
+    "    v_test = model_vec.predict(X_test)\n",
+    "    v_train = v_train.reshape((v_train.shape[0], v_train.shape[1], 1))\n",
+    "    v_test = v_test.reshape((v_test.shape[0], v_test.shape[1], 1))\n",
+    "    return v_train, v_test\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 10,
+   "id": "d1dfdf5d",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.667249Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.667007Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.672843Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.672089Z"
+    },
+    "papermill": {
+     "duration": 0.012847,
+     "end_time": "2025-11-11T17:01:34.673977",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.661130",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "def load_data_from_csv(data_path: str, csv_name: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:\n",
+    "    fp = os.path.join(data_path, csv_name)\n",
+    "    if not os.path.exists(fp):\n",
+    "        raise FileNotFoundError(f\"CSV not found: {fp}\")\n",
+    "    df = pd.read_csv(fp)\n",
+    "    df = df.copy()\n",
+    "    if 'label' not in df.columns:\n",
+    "        raise RuntimeError(\"CSV must include 'label' column\")\n",
+    "    # Normalize labels: accept numeric (0/1, 2->1) and strings like 'positive'/'negative'\n",
+    "    if df['label'].dtype == object:\n",
+    "        df['label'] = df['label'].astype(str).str.lower().map(lambda s: 1 if s.startswith('positive') else 0)\n",
+    "    else:\n",
+    "        df['label'] = df['label'].replace({2: 1})\n",
+    "    y = df['label']\n",
+    "    X = df.drop(['filename', 'label'], axis=1)\n",
+    "    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)\n",
+    "    X_train, X_test, X_all = np.array(X_train), np.array(X_test), np.array(X)\n",
+    "    y_all = y\n",
+    "    return X_train, X_test, X_all, y_train, y_test, y_all\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 11,
+   "id": "cfae35b9",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.685634Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.685219Z",
+     "iopub.status.idle": "2025-11-11T17:01:34.689213Z",
+     "shell.execute_reply": "2025-11-11T17:01:34.688521Z"
+    },
+    "papermill": {
+     "duration": 0.010995,
+     "end_time": "2025-11-11T17:01:34.690359",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.679364",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [],
+   "source": [
+    "def plot_confusion_and_report(y_true, y_pred, title: str = \"Test Predictions\"):\n",
+    "    cm = confusion_matrix(y_true, y_pred)\n",
+    "    plt.figure(figsize=(5,5))\n",
+    "    sns.heatmap(cm, annot=True, fmt='g', xticklabels=['Healthy', 'COVID-19'], yticklabels=['Healthy', 'COVID-19'])\n",
+    "    plt.title(title)\n",
+    "    plt.show()\n",
+    "    print(\"Classification Report:\\n\", classification_report(y_true, y_pred))\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 12,
+   "id": "1e0e24e6",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:01:34.701909Z",
+     "iopub.status.busy": "2025-11-11T17:01:34.701555Z",
+     "iopub.status.idle": "2025-11-11T17:03:10.036959Z",
+     "shell.execute_reply": "2025-11-11T17:03:10.036346Z"
+    },
+    "papermill": {
+     "duration": 95.34242,
+     "end_time": "2025-11-11T17:03:10.038056",
+     "exception": false,
+     "start_time": "2025-11-11T17:01:34.695636",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Using Kaggle-extracted features: /kaggle/working/coswara_features.csv\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "I0000 00:00:1762880495.320958      19 gpu_device.cc:2022] Created device /job:localhost/replica:0/task:0/device:GPU:0 with 15513 MB memory:  -> device: 0, name: Tesla P100-PCIE-16GB, pci bus id: 0000:00:04.0, compute capability: 6.0\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Training Stage 1 (embedding model)...\n",
+      "Epoch 1/20\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "/usr/local/lib/python3.11/dist-packages/keras/src/ops/nn.py:907: UserWarning: You are using a softmax over axis -1 of a tensor of shape (None, 1). This axis has size 1. The softmax operation will always return the value 1, which is likely not what you intended. Did you mean to use a sigmoid instead?\n",
+      "  warnings.warn(\n",
+      "WARNING: All log messages before absl::InitializeLog() is called are written to STDERR\n",
+      "I0000 00:00:1762880507.340920      78 service.cc:148] XLA service 0x7e4c200033d0 initialized for platform CUDA (this does not guarantee that XLA will be used). Devices:\n",
+      "I0000 00:00:1762880507.341589      78 service.cc:156]   StreamExecutor device (0): Tesla P100-PCIE-16GB, Compute Capability 6.0\n",
+      "I0000 00:00:1762880509.104473      78 cuda_dnn.cc:529] Loaded cuDNN version 90300\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "\u001b[1m26/39\u001b[0m \u001b[32m━━━━━━━━━━━━━\u001b[0m\u001b[37m━━━━━━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0164 - loss: 0.2035"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "I0000 00:00:1762880515.005438      78 device_compiler.h:188] Compiled cluster using XLA!  This line is logged at most once for the lifetime of the process.\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 183ms/step - accuracy: 0.0180 - loss: 0.1864\n",
+      "Epoch 1: val_accuracy improved from -inf to 0.02449, saving model to /kaggle/working/checkpoint/Coswara/best_model_Coswara_pitch_shift4_InceptionSE_Vowel_a_MinMax.h5\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "WARNING:absl:You are saving your model as an HDF5 file via `model.save()` or `keras.saving.save_model(model)`. This file format is considered legacy. We recommend using instead the native Keras format, e.g. `model.save('my_model.keras')` or `keras.saving.save_model(model, 'my_model.keras')`. \n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m28s\u001b[0m 269ms/step - accuracy: 0.0181 - loss: 0.1855 - val_accuracy: 0.0245 - val_loss: 0.3545\n",
+      "Epoch 2/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0205 - loss: 0.0970\n",
+      "Epoch 2: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0206 - loss: 0.0979 - val_accuracy: 0.0245 - val_loss: 0.2742\n",
+      "Epoch 3/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0258 - loss: 0.1208\n",
+      "Epoch 3: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0255 - loss: 0.1198 - val_accuracy: 0.0245 - val_loss: 0.2139\n",
+      "Epoch 4/20\n",
+      "\u001b[1m34/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━━\u001b[0m \u001b[1m0s\u001b[0m 7ms/step - accuracy: 0.0141 - loss: 0.0850\n",
+      "Epoch 4: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0152 - loss: 0.0884 - val_accuracy: 0.0245 - val_loss: 0.1787\n",
+      "Epoch 5/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0172 - loss: 0.0873\n",
+      "Epoch 5: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0176 - loss: 0.0884 - val_accuracy: 0.0245 - val_loss: 0.1205\n",
+      "Epoch 6/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0283 - loss: 0.1179\n",
+      "Epoch 6: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0278 - loss: 0.1166 - val_accuracy: 0.0245 - val_loss: 0.1198\n",
+      "Epoch 7/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0257 - loss: 0.1054\n",
+      "Epoch 7: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0254 - loss: 0.1046 - val_accuracy: 0.0245 - val_loss: 0.1010\n",
+      "Epoch 8/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0176 - loss: 0.0779\n",
+      "Epoch 8: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0180 - loss: 0.0786 - val_accuracy: 0.0245 - val_loss: 0.1054\n",
+      "Epoch 9/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0203 - loss: 0.0900\n",
+      "Epoch 9: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0205 - loss: 0.0900 - val_accuracy: 0.0245 - val_loss: 0.1186\n",
+      "Epoch 10/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0170 - loss: 0.0951\n",
+      "Epoch 10: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0174 - loss: 0.0956 - val_accuracy: 0.0245 - val_loss: 0.1428\n",
+      "Epoch 11/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0201 - loss: 0.0860\n",
+      "Epoch 11: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0203 - loss: 0.0866 - val_accuracy: 0.0245 - val_loss: 0.0972\n",
+      "Epoch 12/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0248 - loss: 0.0938\n",
+      "Epoch 12: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0246 - loss: 0.0939 - val_accuracy: 0.0245 - val_loss: 0.1011\n",
+      "Epoch 13/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0241 - loss: 0.0925\n",
+      "Epoch 13: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0240 - loss: 0.0922 - val_accuracy: 0.0245 - val_loss: 0.0915\n",
+      "Epoch 14/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0225 - loss: 0.0790\n",
+      "Epoch 14: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0225 - loss: 0.0793 - val_accuracy: 0.0245 - val_loss: 0.1041\n",
+      "Epoch 15/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0216 - loss: 0.0868\n",
+      "Epoch 15: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0216 - loss: 0.0864 - val_accuracy: 0.0245 - val_loss: 0.1054\n",
+      "Epoch 16/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0203 - loss: 0.0684\n",
+      "Epoch 16: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0204 - loss: 0.0701 - val_accuracy: 0.0245 - val_loss: 0.1243\n",
+      "Epoch 17/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0166 - loss: 0.0694\n",
+      "Epoch 17: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0170 - loss: 0.0704 - val_accuracy: 0.0245 - val_loss: 0.1214\n",
+      "Epoch 18/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0208 - loss: 0.0706\n",
+      "Epoch 18: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0209 - loss: 0.0710 - val_accuracy: 0.0245 - val_loss: 0.1199\n",
+      "Epoch 19/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0224 - loss: 0.0640\n",
+      "Epoch 19: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0224 - loss: 0.0646 - val_accuracy: 0.0245 - val_loss: 0.1108\n",
+      "Epoch 20/20\n",
+      "\u001b[1m37/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 6ms/step - accuracy: 0.0175 - loss: 0.0524\n",
+      "Epoch 20: val_accuracy did not improve from 0.02449\n",
+      "\u001b[1m39/39\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 8ms/step - accuracy: 0.0178 - loss: 0.0538 - val_accuracy: 0.0245 - val_loss: 0.1435\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m3s\u001b[0m 58ms/step\n",
+      "\u001b[1m8/8\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 99ms/step\n",
+      "Training Stage 2 (classifier)...\n",
+      "Epoch 1/50\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m0s\u001b[0m 227ms/step - accuracy: 0.8455 - loss: 0.2882\n",
+      "Epoch 1: val_accuracy improved from -inf to 0.97551, saving model to /kaggle/working/checkpoint/Coswara/best_model_Coswara_pitch_shift4_DeepConvNet.h5\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "WARNING:absl:You are saving your model as an HDF5 file via `model.save()` or `keras.saving.save_model(model)`. This file format is considered legacy. We recommend using instead the native Keras format, e.g. `model.save('my_model.keras')` or `keras.saving.save_model(model, 'my_model.keras')`. \n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m28s\u001b[0m 327ms/step - accuracy: 0.8486 - loss: 0.2838 - val_accuracy: 0.9755 - val_loss: 0.2309\n",
+      "Epoch 2/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9784 - loss: 0.1156\n",
+      "Epoch 2: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9784 - loss: 0.1162 - val_accuracy: 0.9755 - val_loss: 0.1339\n",
+      "Epoch 3/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9824 - loss: 0.1012\n",
+      "Epoch 3: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9820 - loss: 0.1012 - val_accuracy: 0.9755 - val_loss: 0.1516\n",
+      "Epoch 4/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9821 - loss: 0.0881\n",
+      "Epoch 4: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9818 - loss: 0.0896 - val_accuracy: 0.9755 - val_loss: 0.1245\n",
+      "Epoch 5/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9794 - loss: 0.0894\n",
+      "Epoch 5: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9793 - loss: 0.0897 - val_accuracy: 0.9755 - val_loss: 0.1037\n",
+      "Epoch 6/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9803 - loss: 0.0955\n",
+      "Epoch 6: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9802 - loss: 0.0954 - val_accuracy: 0.9755 - val_loss: 0.0977\n",
+      "Epoch 7/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9747 - loss: 0.1461\n",
+      "Epoch 7: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9751 - loss: 0.1451 - val_accuracy: 0.9755 - val_loss: 0.1045\n",
+      "Epoch 8/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9823 - loss: 0.0866\n",
+      "Epoch 8: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9820 - loss: 0.0877 - val_accuracy: 0.9755 - val_loss: 0.1070\n",
+      "Epoch 9/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9801 - loss: 0.0997\n",
+      "Epoch 9: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9799 - loss: 0.0998 - val_accuracy: 0.9755 - val_loss: 0.0998\n",
+      "Epoch 10/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9717 - loss: 0.1117\n",
+      "Epoch 10: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9724 - loss: 0.1113 - val_accuracy: 0.9755 - val_loss: 0.1656\n",
+      "Epoch 11/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9740 - loss: 0.1195\n",
+      "Epoch 11: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9744 - loss: 0.1187 - val_accuracy: 0.9755 - val_loss: 0.1143\n",
+      "Epoch 12/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9779 - loss: 0.0963\n",
+      "Epoch 12: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9779 - loss: 0.0960 - val_accuracy: 0.9755 - val_loss: 0.1057\n",
+      "Epoch 13/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9785 - loss: 0.0997\n",
+      "Epoch 13: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9785 - loss: 0.0992 - val_accuracy: 0.9755 - val_loss: 0.1041\n",
+      "Epoch 14/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9820 - loss: 0.0809\n",
+      "Epoch 14: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9817 - loss: 0.0818 - val_accuracy: 0.9755 - val_loss: 0.1005\n",
+      "Epoch 15/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9809 - loss: 0.0722\n",
+      "Epoch 15: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9807 - loss: 0.0735 - val_accuracy: 0.9755 - val_loss: 0.1022\n",
+      "Epoch 16/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9809 - loss: 0.0803\n",
+      "Epoch 16: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9806 - loss: 0.0815 - val_accuracy: 0.9755 - val_loss: 0.0967\n",
+      "Epoch 17/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9703 - loss: 0.1101\n",
+      "Epoch 17: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9711 - loss: 0.1086 - val_accuracy: 0.9755 - val_loss: 0.0992\n",
+      "Epoch 18/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9777 - loss: 0.0962\n",
+      "Epoch 18: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9778 - loss: 0.0963 - val_accuracy: 0.9755 - val_loss: 0.1026\n",
+      "Epoch 19/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9762 - loss: 0.1043\n",
+      "Epoch 19: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9764 - loss: 0.1033 - val_accuracy: 0.9755 - val_loss: 0.1069\n",
+      "Epoch 20/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9789 - loss: 0.0804\n",
+      "Epoch 20: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9789 - loss: 0.0819 - val_accuracy: 0.9755 - val_loss: 0.1065\n",
+      "Epoch 21/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9842 - loss: 0.0834\n",
+      "Epoch 21: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9836 - loss: 0.0843 - val_accuracy: 0.9755 - val_loss: 0.1021\n",
+      "Epoch 22/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9723 - loss: 0.0981\n",
+      "Epoch 22: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9729 - loss: 0.0971 - val_accuracy: 0.9755 - val_loss: 0.1116\n",
+      "Epoch 23/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9796 - loss: 0.1013\n",
+      "Epoch 23: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9795 - loss: 0.1001 - val_accuracy: 0.9755 - val_loss: 0.1344\n",
+      "Epoch 24/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9780 - loss: 0.0935\n",
+      "Epoch 24: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9782 - loss: 0.0933 - val_accuracy: 0.9755 - val_loss: 0.0946\n",
+      "Epoch 25/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9796 - loss: 0.0778\n",
+      "Epoch 25: val_accuracy did not improve from 0.97551\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9796 - loss: 0.0780 - val_accuracy: 0.9755 - val_loss: 0.0978\n",
+      "Epoch 26/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9748 - loss: 0.0996\n",
+      "Epoch 26: val_accuracy improved from 0.97551 to 0.97959, saving model to /kaggle/working/checkpoint/Coswara/best_model_Coswara_pitch_shift4_DeepConvNet.h5\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "WARNING:absl:You are saving your model as an HDF5 file via `model.save()` or `keras.saving.save_model(model)`. This file format is considered legacy. We recommend using instead the native Keras format, e.g. `model.save('my_model.keras')` or `keras.saving.save_model(model, 'my_model.keras')`. \n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 31ms/step - accuracy: 0.9752 - loss: 0.0980 - val_accuracy: 0.9796 - val_loss: 0.1149\n",
+      "Epoch 27/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9842 - loss: 0.0826\n",
+      "Epoch 27: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9841 - loss: 0.0828 - val_accuracy: 0.9755 - val_loss: 0.1349\n",
+      "Epoch 28/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9779 - loss: 0.1190\n",
+      "Epoch 28: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9780 - loss: 0.1175 - val_accuracy: 0.9755 - val_loss: 0.1091\n",
+      "Epoch 29/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9777 - loss: 0.0886\n",
+      "Epoch 29: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 17ms/step - accuracy: 0.9779 - loss: 0.0883 - val_accuracy: 0.9755 - val_loss: 0.1212\n",
+      "Epoch 30/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9707 - loss: 0.1106\n",
+      "Epoch 30: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9715 - loss: 0.1085 - val_accuracy: 0.9755 - val_loss: 0.1145\n",
+      "Epoch 31/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9754 - loss: 0.0831\n",
+      "Epoch 31: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9756 - loss: 0.0836 - val_accuracy: 0.9755 - val_loss: 0.1047\n",
+      "Epoch 32/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9781 - loss: 0.0789\n",
+      "Epoch 32: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9781 - loss: 0.0798 - val_accuracy: 0.9755 - val_loss: 0.0995\n",
+      "Epoch 33/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9863 - loss: 0.0662\n",
+      "Epoch 33: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9857 - loss: 0.0684 - val_accuracy: 0.9755 - val_loss: 0.1006\n",
+      "Epoch 34/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9773 - loss: 0.0998\n",
+      "Epoch 34: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9775 - loss: 0.0990 - val_accuracy: 0.9755 - val_loss: 0.0993\n",
+      "Epoch 35/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9874 - loss: 0.0617\n",
+      "Epoch 35: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9866 - loss: 0.0639 - val_accuracy: 0.9755 - val_loss: 0.1065\n",
+      "Epoch 36/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9762 - loss: 0.0830\n",
+      "Epoch 36: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9764 - loss: 0.0833 - val_accuracy: 0.9755 - val_loss: 0.1049\n",
+      "Epoch 37/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9677 - loss: 0.1109\n",
+      "Epoch 37: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9687 - loss: 0.1083 - val_accuracy: 0.9755 - val_loss: 0.1125\n",
+      "Epoch 38/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9790 - loss: 0.0732\n",
+      "Epoch 38: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9789 - loss: 0.0742 - val_accuracy: 0.9755 - val_loss: 0.1060\n",
+      "Epoch 39/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9855 - loss: 0.0635\n",
+      "Epoch 39: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9849 - loss: 0.0654 - val_accuracy: 0.9755 - val_loss: 0.1036\n",
+      "Epoch 40/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9831 - loss: 0.0777\n",
+      "Epoch 40: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9827 - loss: 0.0783 - val_accuracy: 0.9755 - val_loss: 0.1107\n",
+      "Epoch 41/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9801 - loss: 0.0834\n",
+      "Epoch 41: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9799 - loss: 0.0835 - val_accuracy: 0.9755 - val_loss: 0.1092\n",
+      "Epoch 42/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9805 - loss: 0.0828\n",
+      "Epoch 42: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9804 - loss: 0.0829 - val_accuracy: 0.9755 - val_loss: 0.0995\n",
+      "Epoch 43/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 14ms/step - accuracy: 0.9762 - loss: 0.0851\n",
+      "Epoch 43: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9764 - loss: 0.0844 - val_accuracy: 0.9755 - val_loss: 0.1016\n",
+      "Epoch 44/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9790 - loss: 0.0833\n",
+      "Epoch 44: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9790 - loss: 0.0832 - val_accuracy: 0.9796 - val_loss: 0.1134\n",
+      "Epoch 45/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9766 - loss: 0.0832\n",
+      "Epoch 45: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9769 - loss: 0.0825 - val_accuracy: 0.9755 - val_loss: 0.1245\n",
+      "Epoch 46/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9863 - loss: 0.0583\n",
+      "Epoch 46: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9856 - loss: 0.0607 - val_accuracy: 0.9755 - val_loss: 0.1197\n",
+      "Epoch 47/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9827 - loss: 0.0699\n",
+      "Epoch 47: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9824 - loss: 0.0713 - val_accuracy: 0.9755 - val_loss: 0.1594\n",
+      "Epoch 48/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9830 - loss: 0.0765\n",
+      "Epoch 48: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9826 - loss: 0.0777 - val_accuracy: 0.9755 - val_loss: 0.1302\n",
+      "Epoch 49/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9778 - loss: 0.0861\n",
+      "Epoch 49: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9779 - loss: 0.0856 - val_accuracy: 0.9755 - val_loss: 0.1142\n",
+      "Epoch 50/50\n",
+      "\u001b[1m29/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m━━\u001b[0m \u001b[1m0s\u001b[0m 13ms/step - accuracy: 0.9765 - loss: 0.0915\n",
+      "Epoch 50: val_accuracy did not improve from 0.97959\n",
+      "\u001b[1m31/31\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m1s\u001b[0m 16ms/step - accuracy: 0.9767 - loss: 0.0903 - val_accuracy: 0.9755 - val_loss: 0.1101\n",
+      "Training complete.\n"
+     ]
+    }
+   ],
+   "source": [
+    "# Train end-to-end\n",
+    "# Prefer Kaggle-extracted CSV if available\n",
+    "if 'CSV_OVERRIDE' in globals() and os.path.exists(CSV_OVERRIDE):\n",
+    "    csv_dir = os.path.dirname(CSV_OVERRIDE)\n",
+    "    csv_name = os.path.basename(CSV_OVERRIDE)\n",
+    "    print(f\"Using Kaggle-extracted features: {CSV_OVERRIDE}\")\n",
+    "else:\n",
+    "    csv_name = f\"3_vowel-a_data_new_pitch_shift_{shift_no}.csv\"\n",
+    "    csv_dir = DATA_PATH\n",
+    "    print(f\"Using default features: {os.path.join(csv_dir, csv_name)}\")\n",
+    "\n",
+    "X_train, X_test, X_all, y_train, y_test, y_all = load_data_from_csv(csv_dir, csv_name)\n",
+    "\n",
+    "# reshape for 1D CNNs\n",
+    "X_train_1d = X_train.reshape((X_train.shape[0], X_train.shape[1], 1))\n",
+    "X_test_1d = X_test.reshape((X_test.shape[0], X_test.shape[1], 1))\n",
+    "X_all_1d = X_all.reshape((X_all.shape[0], X_all.shape[1], 1))\n",
+    "\n",
+    "# Stage 1: InceptionFire as feature extractor\n",
+    "input_shape_embed = X_all_1d.shape[1:]\n",
+    "embed_model = InceptionFireModule(input_shape=input_shape_embed, nb_class=1, depth=inception_depth)\n",
+    "\n",
+    "# save best weights while training on all data for representation learning\n",
+    "embed_ckpt = os.path.join(CHECKPOINT_DIR, f\"best_model_Coswara_pitch_shift{shift_no}_InceptionSE_Vowel_a_MinMax.h5\")\n",
+    "mc = ModelCheckpoint(embed_ckpt, monitor=\"val_accuracy\", mode=\"max\", save_best_only=True, verbose=1)\n",
+    "print(\"Training Stage 1 (embedding model)...\")\n",
+    "hist1 = embed_model.fit(\n",
+    "    X_all_1d, y_all,\n",
+    "    validation_data=(X_test_1d, y_test),\n",
+    "    batch_size=batch_size,\n",
+    "    epochs=min(epochs, 20), # shorter\n",
+    "    verbose=1,\n",
+    "    callbacks=[mc]\n",
+    ")\n",
+    "\n",
+    "# Create feature vectors\n",
+    "v_X_train, v_X_test = create_vector(embed_model, X_train_1d, X_test_1d)\n",
+    "\n",
+    "# Stage 2: DeepConvNet classifier on vectors\n",
+    "clf_input_shape = v_X_train.shape[1:]\n",
+    "clf_model = DeepConvNet(clf_input_shape, nb_class)\n",
+    "clf_ckpt = os.path.join(CHECKPOINT_DIR, f\"best_model_Coswara_pitch_shift{shift_no}_DeepConvNet.h5\")\n",
+    "mc2 = ModelCheckpoint(clf_ckpt, monitor=\"val_accuracy\", mode=\"max\", save_best_only=True, verbose=1)\n",
+    "print(\"Training Stage 2 (classifier)...\")\n",
+    "hist2 = clf_model.fit(\n",
+    "    v_X_train, y_train,\n",
+    "    validation_data=(v_X_test, y_test),\n",
+    "    batch_size=batch_size,\n",
+    "    epochs=epochs,\n",
+    "    verbose=1,\n",
+    "    callbacks=[mc2]\n",
+    ")\n",
+    "\n",
+    "print(\"Training complete.\")\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 13,
+   "id": "fe9271c4",
+   "metadata": {
+    "execution": {
+     "iopub.execute_input": "2025-11-11T17:03:10.106410Z",
+     "iopub.status.busy": "2025-11-11T17:03:10.106154Z",
+     "iopub.status.idle": "2025-11-11T17:03:13.041884Z",
+     "shell.execute_reply": "2025-11-11T17:03:13.040932Z"
+    },
+    "papermill": {
+     "duration": 2.970269,
+     "end_time": "2025-11-11T17:03:13.043062",
+     "exception": false,
+     "start_time": "2025-11-11T17:03:10.072793",
+     "status": "completed"
+    },
+    "tags": []
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Evaluating classifier on test set...\n",
+      "Test accuracy: 97.55%\n",
+      "\u001b[1m8/8\u001b[0m \u001b[32m━━━━━━━━━━━━━━━━━━━━\u001b[0m\u001b[37m\u001b[0m \u001b[1m3s\u001b[0m 186ms/step\n"
+     ]
+    },
+    {
+     "data": {
+      "image/png": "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\n",
+      "text/plain": [
+       "<Figure size 500x500 with 2 Axes>"
+      ]
+     },
+     "metadata": {},
+     "output_type": "display_data"
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Classification Report:\n",
+      "               precision    recall  f1-score   support\n",
+      "\n",
+      "           0       0.98      1.00      0.99       239\n",
+      "           1       0.00      0.00      0.00         6\n",
+      "\n",
+      "    accuracy                           0.98       245\n",
+      "   macro avg       0.49      0.50      0.49       245\n",
+      "weighted avg       0.95      0.98      0.96       245\n",
+      "\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "/usr/local/lib/python3.11/dist-packages/sklearn/metrics/_classification.py:1344: UndefinedMetricWarning: Precision and F-score are ill-defined and being set to 0.0 in labels with no predicted samples. Use `zero_division` parameter to control this behavior.\n",
+      "  _warn_prf(average, modifier, msg_start, len(result))\n",
+      "/usr/local/lib/python3.11/dist-packages/sklearn/metrics/_classification.py:1344: UndefinedMetricWarning: Precision and F-score are ill-defined and being set to 0.0 in labels with no predicted samples. Use `zero_division` parameter to control this behavior.\n",
+      "  _warn_prf(average, modifier, msg_start, len(result))\n",
+      "/usr/local/lib/python3.11/dist-packages/sklearn/metrics/_classification.py:1344: UndefinedMetricWarning: Precision and F-score are ill-defined and being set to 0.0 in labels with no predicted samples. Use `zero_division` parameter to control this behavior.\n",
+      "  _warn_prf(average, modifier, msg_start, len(result))\n"
+     ]
+    }
+   ],
+   "source": [
+    "# Evaluate on test set\n",
+    "print(\"Evaluating classifier on test set...\")\n",
+    "loss, acc = clf_model.evaluate(v_X_test, y_test, verbose=0)\n",
+    "print(f\"Test accuracy: {acc*100:.2f}%\")\n",
+    "\n",
+    "# predictions and thresholding for binary\n",
+    "y_prob = clf_model.predict(v_X_test)\n",
+    "y_pred = (y_prob > 0.5).astype(int).reshape(-1)\n",
+    "plot_confusion_and_report(y_test, y_pred, title=\"DeepConvNet Test Predictions\")\n"
+   ]
+  }
+ ],
+ "metadata": {
+  "kaggle": {
+   "accelerator": "gpu",
+   "dataSources": [
+    {
+     "datasetId": 779376,
+     "sourceId": 1447710,
+     "sourceType": "datasetVersion"
+    }
+   ],
+   "dockerImageVersionId": 31193,
+   "isGpuEnabled": true,
+   "isInternetEnabled": true,
+   "language": "python",
+   "sourceType": "notebook"
+  },
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.11.13"
+  },
+  "papermill": {
+   "default_parameters": {},
+   "duration": 375.99164,
+   "end_time": "2025-11-11T17:03:16.641429",
+   "environment_variables": {},
+   "exception": null,
+   "input_path": "__notebook__.ipynb",
+   "output_path": "__notebook__.ipynb",
+   "parameters": {},
+   "start_time": "2025-11-11T16:57:00.649789",
+   "version": "2.6.0"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
